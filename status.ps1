@@ -26,7 +26,7 @@ Get-Process -Name 'QuotaWidget' -ErrorAction SilentlyContinue |
 
 $statusFile = Join-Path $installRoot 'quota-widget\display-status.json'
 if (Test-Path -LiteralPath $statusFile -PathType Leaf) {
-    $displayStatus = Get-Content -LiteralPath $statusFile -Raw | ConvertFrom-Json
+    $displayStatus = Get-Content -LiteralPath $statusFile -Encoding UTF8 -Raw | ConvertFrom-Json
     [pscustomobject]@{
         LastRefreshUtc = $displayStatus.lastSuccessUtc
         ProbeFailed = $displayStatus.failed

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -14,28 +14,26 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using System.Windows.Automation;
 
-public sealed class TightLabel : Label {
-    protected override void OnPaint(PaintEventArgs e) {
-        TextRenderer.DrawText(e.Graphics,Text,Font,ClientRectangle,ForeColor,
-            TextFormatFlags.NoPadding|TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine|TextFormatFlags.VerticalCenter);
-    }
-}
+[assembly: System.Reflection.AssemblyFileVersion("2.1.1.0")]
 
 public sealed class CardTheme {
     public readonly bool Light;
     public readonly Color Surface,CardBackground,DetailBackground,Text,Muted,Track,Line,CardBorder;
     CardTheme(bool light,Color surface) {
         Light=light;Surface=surface;
-        CardBackground=light?Color.FromArgb(255, 239, 245):Color.FromArgb(85, 42, 60);
-        DetailBackground=light?Color.FromArgb(255, 239, 245):Color.FromArgb(70, 36, 51);
-        Text=light?Color.FromArgb(29,31,35):Color.FromArgb(244,245,247);
-        Muted=light?Color.FromArgb(45,49,55):Color.FromArgb(173,180,189);
-        Track=light?Color.FromArgb(210,214,219):Color.FromArgb(72,78,85);
-        Line=light?Color.FromArgb(215,218,224):Color.FromArgb(70,74,81);
-        CardBorder=light?Color.FromArgb(167,174,185):Color.FromArgb(67,71,81);
+        CardBackground=DetailBackground=light?Color.White:Color.FromArgb(32,34,38);
+        Text=light?Color.FromArgb(30,34,40):Color.FromArgb(247,247,245);
+        Muted=light?Color.FromArgb(75,80,88):Color.FromArgb(207,211,216);
+        Track=light?Color.FromArgb(224,228,231):Color.FromArgb(73,78,84);
+        Line=light?Color.FromArgb(232,225,208):Color.FromArgb(83,79,68);
+        CardBorder=light?Color.FromArgb(202,161,73):Color.FromArgb(203,170,97);
     }
-    static Color Mix(Color a,Color b,double amount) {return Color.FromArgb((int)Math.Round(a.R*(1-amount)+b.R*amount),(int)Math.Round(a.G*(1-amount)+b.G*amount),(int)Math.Round(a.B*(1-amount)+b.B*amount));}
-    public Color Ring(Color c) {return Light?Mix(c,Color.Black,0.25):c;}
+    public Color QuotaColor(double remaining) {
+        if(remaining<=25)return Light?Color.FromArgb(201,49,63):Color.FromArgb(255,103,116);
+        if(remaining<=50)return Light?Color.FromArgb(167,100,15):Color.FromArgb(247,186,79);
+        if(remaining<=75)return Light?Color.FromArgb(33,121,166):Color.FromArgb(86,190,236);
+        return Light?Color.FromArgb(17,139,105):Color.FromArgb(70,220,170);
+    }
     public bool Same(CardTheme other) {return other!=null&&Light==other.Light&&Surface.ToArgb()==other.Surface.ToArgb();}
     public static CardTheme Parse(string config,bool systemLight) {
         string section="", mode=null,lightSurface=null,darkSurface=null;
@@ -119,43 +117,97 @@ public sealed class QuotaDetails : Form {
     readonly float scale;
     public IntPtr BackgroundOwner=IntPtr.Zero;
     CardTheme theme=CardTheme.Parse("",false);
-    public void ApplyTheme(CardTheme value) {if(value==null)return;theme=value;BackColor=theme.DetailBackground;Invalidate();}
-    [DllImport("dwmapi.dll")] static extern int DwmGetColorizationColor(out uint color,out bool opaqueBlend);
-    static Color SystemAccent() { try {uint color;bool opaque;if(DwmGetColorizationColor(out color,out opaque)==0)return Color.FromArgb(255,(int)((color>>16)&255),(int)((color>>8)&255),(int)(color&255));} catch{} return Color.FromArgb(108,143,189); }
+    public void ApplyTheme(CardTheme value) {if(value==null)return;theme=value;BackColor=theme.DetailBackground;trash.BackColor=BackColor;trash.Ink=theme.Muted;trash.Invalidate();Invalidate();}
     protected override void WndProc(ref Message m) {base.WndProc(ref m);if(m.Msg==0x0320||m.Msg==0x001A||m.Msg==0x031A)Invalidate();}
     protected override bool ShowWithoutActivation { get { return true; } }
     protected override CreateParams CreateParams { get { var cp=base.CreateParams; cp.ExStyle|=0x08000080; return cp; } }
     public QuotaDetails(float scale) {
         this.scale=scale; AutoScaleMode=AutoScaleMode.None; FormBorderStyle=FormBorderStyle.None; ShowInTaskbar=false; StartPosition=FormStartPosition.Manual;
         ClientSize=new Size((int)(350*scale),(int)(215*scale)); BackColor=Color.FromArgb(43,46,54); DoubleBuffered=true;
-        AutoScroll=true; var initializedHandle=Handle; UpdatePanelSize();
+        AutoScroll=true;
+        trash=new TrashButton(scale);
+        trash.Click+=delegate { if(RemoveRequested!=null)RemoveRequested(); };
+        Controls.Add(trash);
+        hint.SetToolTip(trash,"卸载额度悬浮窗");
+        var initializedHandle=Handle; var buttonHandle=trash.Handle; ApplyTheme(theme); UpdatePanelSize();
+    }
+    readonly TrashButton trash;
+    readonly ToolTip hint=new ToolTip();
+    public event Action RemoveRequested;
+    public int AvailableHeight=Int32.MaxValue;
+    protected override void Dispose(bool disposing) {
+        if(disposing)hint.Dispose();
+        base.Dispose(disposing);
+    }
+    sealed class TrashButton : Button {
+        readonly float unit;
+        bool hot;
+        public Color Ink;
+        public TrashButton(float scale) {
+            unit=scale; Size=new Size((int)(30*unit),(int)(30*unit));
+            AccessibleName="卸载额度悬浮窗"; Cursor=Cursors.Hand; TabStop=false;
+            SetStyle(ControlStyles.UserPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.AllPaintingInWmPaint|ControlStyles.Opaque,true);
+        }
+        protected override void OnMouseEnter(EventArgs e){base.OnMouseEnter(e);hot=true;Invalidate();}
+        protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);hot=false;Invalidate();}
+        protected override void OnPaint(PaintEventArgs e) {
+            DrawIcon(e.Graphics);
+        }
+        public void DrawIcon(Graphics g) {
+            // ButtonBase can leave its back buffer uninitialized. Paint the
+            // entire button before blending the hover tint, including corners.
+            using(var background=new SolidBrush(BackColor))g.FillRectangle(background,ClientRectangle);
+            var state=g.Save();
+            g.SmoothingMode=SmoothingMode.AntiAlias;
+            g.ScaleTransform(unit,unit);
+            Color ink=hot?(BackColor.GetBrightness()>.5f?Color.FromArgb(190,55,43):Color.FromArgb(255,143,129)):Ink;
+            if(hot)using(var b=new SolidBrush(Color.FromArgb(22,ink)))g.FillEllipse(b,1,1,28,28);
+            using(var pen=new Pen(ink,1.5f)) {
+                pen.StartCap=pen.EndCap=LineCap.Round;pen.LineJoin=LineJoin.Round;
+                g.DrawLine(pen,7,10,23,10);
+                g.DrawLines(pen,new[]{new PointF(12,10),new PointF(13,7),new PointF(17,7),new PointF(18,10)});
+                g.DrawLines(pen,new[]{new PointF(9,10),new PointF(10,22),new PointF(20,22),new PointF(21,10)});
+                g.DrawLine(pen,13,13,13.4f,19);g.DrawLine(pen,17,13,16.6f,19);
+            }
+            g.Restore(state);
+        }
     }
     public void UpdatePanelSize() {
         int lines=Math.Max(1,(CreditExpiry??"").Split('\n').Length);
         int fullHeight=(int)((238+Math.Max(0,lines-1)*19)*scale);
-        int maxHeight=Screen.PrimaryScreen.WorkingArea.Height-(int)(24*scale);
-        ClientSize=new Size((int)(350*scale),Math.Min(fullHeight,maxHeight));
+        int maxHeight=AvailableHeight;
+        ClientSize=new Size((int)(350*scale)+(maxHeight<fullHeight?SystemInformation.VerticalScrollBarWidth:0),Math.Min(fullHeight,maxHeight));
         AutoScrollMinSize=new Size(0,fullHeight);
+        trash.Location=new Point(ClientSize.Width-(int)(44*scale),fullHeight-(int)(44*scale)+AutoScrollPosition.Y);
         using(var path=new GraphicsPath()) {float d=14*scale;path.AddArc(0,0,d,d,180,90);path.AddArc(Width-d-1,0,d,d,270,90);path.AddArc(Width-d-1,Height-d-1,d,d,0,90);path.AddArc(0,Height-d-1,d,d,90,90);path.CloseFigure();var old=Region;Region=new Region(path);if(old!=null)old.Dispose();}
         Invalidate();
     }
     void DrawSubtleText(Graphics g,string text,Font font,Brush brush,float x,float y) {
         g.DrawString(text,font,brush,x,y);
-        if(!theme.Light) g.DrawString(text,font,brush,x+0.2f*scale,y);
     }
-    static string Percent(string text) {var m=Regex.Match(text??"",@"剩余\s+([0-9.]+%)");return m.Success?m.Groups[1].Value:"—";}
+    static string Percent(string text) {var m=Regex.Match(text??"",@"剩余\s+([0-9.,]+%)");return m.Success?m.Groups[1].Value:"—";}
     static string Reset(string text) {var m=Regex.Match(text??"",@"（([^）]+)）");return m.Success?m.Groups[1].Value:"重置时间不可用";}
-    static Color NumberColor(string text) {var m=Regex.Match(text??"",@"剩余\s+([0-9.]+)%");double n; if(!m.Success||!double.TryParse(m.Groups[1].Value,out n))return Color.LightGray;return n<=25?Color.FromArgb(232,85,95):n<=50?Color.FromArgb(224,181,105):n<=75?Color.FromArgb(105,177,206):Color.FromArgb(102,205,172);}
+    Color NumberColor(string text) {
+        double n;
+        return double.TryParse(Percent(text).TrimEnd('%'),out n)?theme.QuotaColor(n):theme.Muted;
+    }
     protected override void OnPaint(PaintEventArgs e) {
-        base.OnPaint(e);var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;if(theme.Light)g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAlias;
+        base.OnPaint(e);var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
         ResidentBackdrop.Draw(g,BackgroundOwner,Bounds,0.45);
-        using(var border=new Pen(SystemAccent(),Math.Max(1,(float)Math.Round(scale))))
+        using(var border=new Pen(theme.CardBorder,Math.Max(1,scale)))
         using(var outline=new GraphicsPath()) {
             float inset=Math.Max(2f,(float)Math.Round(2*scale)),diameter=(float)Math.Round(14*scale);
-            float right=Width-1-inset,bottom=Height-1-inset;
+            float right=ClientSize.Width-1-inset,bottom=Height-1-inset;
             outline.AddArc(inset,inset,diameter,diameter,180,90);outline.AddArc(right-diameter,inset,diameter,diameter,270,90);
             outline.AddArc(right-diameter,bottom-diameter,diameter,diameter,0,90);outline.AddArc(inset,bottom-diameter,diameter,diameter,90,90);
             outline.CloseFigure();g.DrawPath(border,outline);
+        }
+        // DrawToBitmap skips child controls of an invisible preview form.
+        if(!Visible) {
+            var state=g.Save();
+            g.TranslateTransform(trash.Left,trash.Top);
+            trash.DrawIcon(g);
+            g.Restore(state);
         }
         g.TranslateTransform(AutoScrollPosition.X,AutoScrollPosition.Y-6*scale);
         using(var title=new Font("Microsoft YaHei UI",17*scale,FontStyle.Bold,GraphicsUnit.Pixel))
@@ -164,8 +216,8 @@ public sealed class QuotaDetails : Form {
         using(var big=new Font("Microsoft YaHei UI",30*scale,FontStyle.Bold,GraphicsUnit.Pixel))
         using(var white=new SolidBrush(theme.Text))
         using(var muted=new SolidBrush(theme.Muted))
-        using(var pcolor=new SolidBrush(theme.Ring(NumberColor(Primary))))
-        using(var wcolor=new SolidBrush(theme.Ring(NumberColor(Weekly)))) {
+        using(var pcolor=new SolidBrush(NumberColor(Primary)))
+        using(var wcolor=new SolidBrush(NumberColor(Weekly))) {
             g.DrawString((String.IsNullOrEmpty(Plan)?"":Plan+" ")+"使用限额",title,white,20*scale,19*scale);
             if(Plan!="Pro") { DrawSubtleText(g,"5小时",label,muted,20*scale,58*scale); g.DrawString(Percent(Primary),big,pcolor,18*scale,80*scale); DrawSubtleText(g,Reset(Primary),body,muted,20*scale,120*scale); }
             float wx=Plan=="Pro"?20:183; DrawSubtleText(g,"一周",label,muted,wx*scale,58*scale); g.DrawString(Percent(Weekly),big,wcolor,(wx-2)*scale,80*scale); DrawSubtleText(g,Reset(Weekly),body,muted,wx*scale,120*scale);
@@ -184,9 +236,6 @@ public sealed class QuotaWidget : Form {
     static readonly string TimerRoot = Path.GetFullPath(Path.Combine(Root,"..","quota-timer"));
     static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
     static readonly EventWaitHandle RestoreRequest = new EventWaitHandle(false,EventResetMode.AutoReset,"Local\\CodexQuotaWidgetRestoreOyzy2");
-    readonly Label primary = new TightLabel(), weekly = new TightLabel();
-    readonly Label primaryTitle = new TightLabel(), weeklyTitle = new TightLabel();
-    readonly Label hide;
     readonly System.Windows.Forms.Timer poll = new System.Windows.Forms.Timer();
     readonly ToolTip tips = new ToolTip();
     QuotaDetails details;
@@ -212,7 +261,7 @@ public sealed class QuotaWidget : Form {
     [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hook,int code,IntPtr message,IntPtr data);
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
     IntPtr OnMouseHook(int code,IntPtr message,IntPtr data) {
-        if(code>=0&&(message.ToInt64()==0x201||message.ToInt64()==0x204||message.ToInt64()==0x207)&&details!=null&&!details.IsDisposed) {
+        if(!confirming&&code>=0&&(message.ToInt64()==0x201||message.ToInt64()==0x204||message.ToInt64()==0x207)&&details!=null&&!details.IsDisposed) {
             var point=(MouseHookData)Marshal.PtrToStructure(data,typeof(MouseHookData)); RECT card,panel;
             bool onCard=GetWindowRect(Handle,out card)&&point.X>=card.Left&&point.X<card.Right&&point.Y>=card.Top&&point.Y<card.Bottom;
             bool onPanel=GetWindowRect(details.Handle,out panel)&&point.X>=panel.Left&&point.X<panel.Right&&point.Y>=panel.Top&&point.Y<panel.Bottom;
@@ -260,7 +309,7 @@ public sealed class QuotaWidget : Form {
                     g.Clear(Color.Transparent);g.SmoothingMode=SmoothingMode.AntiAlias;if(cardTheme.Light)g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
                     using(var shape=RoundedBorder(Width,Height)) {
                         g.SetClip(shape);
-                        using(var backdrop=new SolidBrush(Color.FromArgb(110,cardTheme.CardBackground)))g.FillRectangle(backdrop,0,0,Width,Height);
+                        using(var backdrop=new SolidBrush(cardTheme.CardBackground))g.FillRectangle(backdrop,0,0,Width,Height);
                         if(buttonBounds.HasValue) {
                             Rectangle button=buttonBounds.Value;button.Offset(-Left,-Top);button=Rectangle.Intersect(new Rectangle(0,0,Width,Height),button);
                             if(button.Width>0&&button.Height>0){
@@ -270,7 +319,7 @@ public sealed class QuotaWidget : Form {
                             }
                         }
                         g.ResetClip();DrawCard(g);
-                        using(var pen=new Pen(Color.FromArgb(100,cardTheme.CardBorder),Math.Max(1f,GetDpiForSystem()/96f)))
+                        using(var pen=new Pen(cardTheme.CardBorder,Math.Max(1f,GetDpiForSystem()/96f)))
                         using(var outline=RoundedBorder(Width,Height,Math.Max(1f,GetDpiForSystem()/192f)))g.DrawPath(pen,outline);
                     }
                 }
@@ -295,7 +344,7 @@ public sealed class QuotaWidget : Form {
         try {
             var root=AutomationElement.FromHandle(window);
             if(root==null)return null;
-            var condition=new AndCondition(new PropertyCondition(AutomationElement.NameProperty,"用量"),new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button));
+            var condition=new AndCondition(new OrCondition(new PropertyCondition(AutomationElement.NameProperty,"用量"),new PropertyCondition(AutomationElement.NameProperty,"Usage")),new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button));
             var match=root.FindFirst(TreeScope.Descendants,condition);
             if(match==null||match.Current.IsOffscreen)return null;
             var r=match.Current.BoundingRectangle;
@@ -305,12 +354,26 @@ public sealed class QuotaWidget : Form {
     }
     bool TryButtonBounds(RECT frame,out Rectangle bounds) {
         bool moved=buttonWindow!=appWindow||buttonFrame.Left!=frame.Left||buttonFrame.Top!=frame.Top||buttonFrame.Right!=frame.Right||buttonFrame.Bottom!=frame.Bottom;
-        if(moved){buttonBounds=null; buttonWindow=appWindow;buttonFrame=frame;nextButtonSearch=DateTime.MinValue;}
+        if(moved){
+            if(buttonWindow==appWindow&&buttonBounds.HasValue) {
+                var previous=buttonBounds.Value;
+                previous.Offset(frame.Left-buttonFrame.Left,frame.Bottom-buttonFrame.Bottom);
+                buttonBounds=previous;
+            } else buttonBounds=null;
+            buttonWindow=appWindow;buttonFrame=frame;nextButtonSearch=DateTime.MinValue;
+        }
         if(locateButton!=null&&locateButton.IsCompleted){
-            try {var result=locateButton.Result; var current=Rectangle.FromLTRB(frame.Left,frame.Top,frame.Right,frame.Bottom); if(result.Item1==appWindow && result.Item2==current) { buttonBounds=result.Item3; try {File.WriteAllText(Path.Combine(Root,"button-probe.txt"),result.Item3.HasValue?result.Item3.Value.ToString():"button not found");}catch{} }}catch{buttonBounds=null;}
+            try {
+                var result=locateButton.Result;
+                var current=Rectangle.FromLTRB(frame.Left,frame.Top,frame.Right,frame.Bottom);
+                if(result.Item1==appWindow && result.Item2==current && buttonBounds!=result.Item3) {
+                    buttonBounds=result.Item3;
+                    try {File.WriteAllText(Path.Combine(Root,"button-probe.txt"),buttonBounds.HasValue?buttonBounds.Value.ToString():"button not found");}catch{}
+                }
+            }catch{buttonBounds=null;}
             locateButton=null;
         }
-        if(locateButton==null&&DateTime.UtcNow>=nextButtonSearch){
+        if(!previewMode&&locateButton==null&&DateTime.UtcNow>=nextButtonSearch){
             IntPtr handle=appWindow; var captured=Rectangle.FromLTRB(frame.Left,frame.Top,frame.Right,frame.Bottom);
             locateButton=Task.Run(delegate {return Tuple.Create(handle,captured,FindUsageButton(handle));});
             nextButtonSearch=DateTime.UtcNow.AddSeconds(1);
@@ -321,23 +384,46 @@ public sealed class QuotaWidget : Form {
 
     readonly bool previewMode;
     int offsetX=-1, offsetY=100;
-    int magnetX=106,magnetY=1751,magnetRadiusDip=28;
-    bool magnetSnapped,magnetBottom;
-    Point MagnetOffset(Size frame) {return FitOffset(magnetX,magnetBottom?Math.Max(0,frame.Height-Height):magnetY,frame,Size);}
+    readonly float uiScale=GetDpiForSystem()/96f;
+    int Px(float dip) {return (int)Math.Round(dip*uiScale);}
+    bool confirming;
+    // Reserve the left side of the footer for the account avatar and name.
+    void SizeCard(int available) {
+        int width=plan=="Pro"?Px(126):Math.Max(Px(164),Math.Min(Px(212),available));
+        Size target=new Size(width,Px(42));
+        if(ClientSize==target)return;
+        ClientSize=target;UpdateShape();cardNeedsPaint=true;
+    }
+    Point FooterPosition(Rectangle frame,Rectangle button) {
+        int gap=Px(6);
+        int right=button.Left-gap;
+        SizeCard(right-frame.Left-Math.Max(Px(94),button.Height*2));
+        return new Point(Math.Max(frame.Left,right-Width),button.Top+(button.Height-Height)/2);
+    }
+    static Point Above(Rectangle bar,Size panel,Rectangle area,int gap) {
+        int x=bar.Left+(bar.Width-panel.Width)/2;
+        return new Point(Math.Max(area.Left,Math.Min(x,area.Right-panel.Width)),
+            Math.Max(area.Top,Math.Min(bar.Top-gap-panel.Height,area.Bottom-panel.Height)));
+    }
+    void PlaceDetails() {
+        if(details==null||details.IsDisposed)return;
+        var area=Screen.FromRectangle(Bounds).WorkingArea;
+        int gap=Px(6);
+        int space=Math.Min(area.Height,Math.Max(Px(100),Top-gap-area.Top));
+        if(details.AvailableHeight!=space){details.AvailableHeight=space;details.UpdatePanelSize();}
+        var pos=Above(Bounds,details.Size,area,gap);
+        if(details.Location!=pos){details.Location=pos;details.Invalidate();}
+    }
     static Point FitOffset(int x,int y,Size frame,Size widget) {
         if(x<0)x=frame.Width-widget.Width-24;
         return new Point(Math.Max(0,Math.Min(x,Math.Max(0,frame.Width-widget.Width))),Math.Max(0,Math.Min(y,Math.Max(0,frame.Height-widget.Height))));
-    }
-    static bool NearMagnet(Point dropped,Point target,int radius) {
-        long dx=(long)dropped.X-target.X,dy=(long)dropped.Y-target.Y;
-        return dx*dx+dy*dy<=(long)radius*radius;
     }
     void FinishDrag() {
         RECT rect;
         if(appWindow!=IntPtr.Zero&&IsMainAppFrame(appWindow)&&IsWindowVisible(appWindow)&&!IsIconic(appWindow)&&GetWindowRect(appWindow,out rect)) {
             var frame=new Size(rect.Right-rect.Left,rect.Bottom-rect.Top);
-            var dropped=FitOffset(Left-rect.Left,Top-rect.Top,frame,Size);
-            magnetSnapped=false;offsetX=dropped.X;offsetY=dropped.Y;
+            var dropped=FitOffset(Math.Max(0,Left-rect.Left),Top-rect.Top,frame,Size);
+            offsetX=dropped.X;offsetY=dropped.Y;
             Location=new Point(rect.Left+dropped.X,rect.Top+dropped.Y);
         }
         SavePosition();
@@ -374,8 +460,6 @@ public sealed class QuotaWidget : Form {
     [DllImport("user32.dll")] static extern bool DestroyWindow(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd,StringBuilder name,int capacity);
-    [DllImport("user32.dll")] static extern bool ReleaseCapture();
-    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll",EntryPoint="GetWindowLongW")] static extern int GetWindowLong(IntPtr hwnd,int index);
     protected override bool ShowWithoutActivation { get { return true; } }
     protected override CreateParams CreateParams {
@@ -421,8 +505,35 @@ public sealed class QuotaWidget : Form {
                 else throw new Exception("theme contrast failed");
             }catch(Exception e){File.WriteAllText(args[1],"FAIL: "+e);Environment.ExitCode=1;}return;
         }
+        if(args.Length==3&&args[0]=="--preview") {
+            var value=CardTheme.Parse("[desktop]\nappearanceTheme = \""+args[1]+"\"",false);
+            using(var bar=new QuotaWidget(true))
+            using(var panel=new QuotaDetails(bar.uiScale)) {
+                bar.ApplyTheme(value);panel.ApplyTheme(value);
+                panel.Primary=bar.primaryText="5小时：剩余 84%（19:01 重置）";
+                panel.Weekly=bar.weeklyText="一周：剩余 63%（12月19日 14:01 重置）";
+                panel.Plan=bar.plan="Plus";
+                panel.CreditCount="2张可用";panel.CreditExpiry="12月13日 04:06\n12月26日 12:47";
+                panel.SubscriptionExpiry="2026年12月14日 11:17";
+                bar.Render();panel.UpdatePanelSize();
+                int pad=bar.Px(10), gap=bar.Px(6);
+                using(var image=new Bitmap(panel.Width+2*pad,panel.Height+bar.Height+gap+2*pad))
+                using(var g=Graphics.FromImage(image)) {
+                    g.Clear(value.Light?Color.FromArgb(250,248,245):Color.FromArgb(32,30,32));
+                    foreach(Form part in new Form[]{panel,bar}) {
+                        using(var layer=new Bitmap(part.Width,part.Height)) {
+                            part.DrawToBitmap(layer,part.ClientRectangle);
+                            var state=g.Save();g.TranslateTransform((image.Width-part.Width)/2,part==panel?pad:pad+panel.Height+gap);
+                            g.SetClip(part.Region,CombineMode.Replace);g.DrawImageUnscaled(layer,0,0);g.Restore(state);
+                        }
+                    }
+                    image.Save(args[2],ImageFormat.Png);
+                }
+            }
+            return;
+        }
         if(args.Length==3&&args[0]=="--theme-preview") {
-            bool light=args[1]=="light";var value=CardTheme.Parse("[desktop]\nappearanceTheme = \""+args[1]+"\"",false);
+            var value=CardTheme.Parse("[desktop]\nappearanceTheme = \""+args[1]+"\"",false);
             using(var preview=new QuotaWidget(true)) {
                 preview.ApplyTheme(value);preview.primaryText="5小时：剩余 84%（07:00 重置）";preview.weeklyText="一周：剩余 33%（11月4日 18:00 重置）";preview.Render();
                 using(var bitmap=new Bitmap(preview.Width,preview.Height)){preview.DrawToBitmap(bitmap,new Rectangle(Point.Empty,bitmap.Size));bitmap.Save(args[2],ImageFormat.Png);}
@@ -431,7 +542,7 @@ public sealed class QuotaWidget : Form {
         if(args.Length==3&&args[0]=="--theme-detail-preview") {
             var value=CardTheme.Parse("[desktop]\nappearanceTheme = \""+args[1]+"\"",false);
             using(var preview=new QuotaDetails(2f)) {
-                preview.Primary="5小时：剩余 84%（07:00 重置）";preview.Weekly="一周：剩余 33%（11月4日 18:00 重置）";
+                preview.Plan="Plus";preview.Primary="5小时：剩余 84%（07:00 重置）";preview.Weekly="一周：剩余 33%（11月4日 18:00 重置）";
                 preview.CreditCount="2张可用";preview.CreditExpiry="11月7日 06:33\n11月8日 06:33";preview.SubscriptionExpiry="2026年11月14日 11:17";preview.ApplyTheme(value);preview.UpdatePanelSize();
                 using(var bitmap=new Bitmap(preview.Width,preview.Height)){preview.DrawToBitmap(bitmap,new Rectangle(Point.Empty,bitmap.Size));bitmap.Save(args[2],ImageFormat.Png);}
             }return;
@@ -482,29 +593,22 @@ public sealed class QuotaWidget : Form {
         previewMode=preview;
         Text="额度小浮窗"; FormBorderStyle=FormBorderStyle.None;
         AutoScaleMode=AutoScaleMode.None;
-        ClientSize=new Size(50,196); BackColor=Color.FromArgb(31,33,39);
+        ClientSize=new Size(Px(212),Px(42)); BackColor=cardTheme.CardBackground;
         DoubleBuffered=true;
         ForeColor=Color.WhiteSmoke; TopMost=false; ShowInTaskbar=false;
         StartPosition=FormStartPosition.Manual;
         Rectangle area=Screen.PrimaryScreen.WorkingArea;
         Location=new Point(area.Right-Width-28,area.Top+100);
-        LoadCachedDisplay();
+        if(!preview)LoadCachedDisplay();
         var menu=new ContextMenuStrip(); menu.Font=new Font("Microsoft YaHei UI",9f,FontStyle.Regular);
-        menu.Items.Add("立即刷新",null,delegate { nextQuery=DateTime.MinValue; });
-        pin.Text="随GPT窗口显示";pin.Checked=true;pin.Enabled=false;
+        menu.Items.Add("立即刷新",null,delegate { nextQuery=nextCredit=DateTime.MinValue; });
+        menu.Items.Add("恢复默认位置",null,delegate { offsetX=-1;SavePosition();SyncToApp(); });
+        pin.Text="随 Codex 窗口显示";pin.Checked=true;pin.Enabled=false;
         menu.Items.Add(pin);
-        menu.Items.Add("恢复显示（仅GPT内）",null,delegate { userHidden=false; nextQuery=DateTime.MinValue; SyncToApp(); });
+        menu.Items.Add("恢复显示（仅 Codex 内）",null,delegate { userHidden=false; nextQuery=DateTime.MinValue; SyncToApp(); });
         menu.Items.Add("收起",null,delegate { userHidden=true; Hide(); });
         menu.Items.Add("退出",null,delegate { Close(); });
         ContextMenuStrip=menu;
-        primaryTitle.Text="5小时"; weeklyTitle.Text="一  周";
-        SetupLabel(primaryTitle,11,8,38); SetupLabel(weeklyTitle,11,40,38);
-        SetupLabel(primary,49,8,237); SetupLabel(weekly,49,40,237);
-        hide=new Label { Text="−", Location=new Point(276,-2),Size=new Size(18,20),Cursor=Cursors.Hand,BackColor=Color.Transparent,
-            ForeColor=Color.FromArgb(133,139,151),Font=new Font("Segoe UI",8.64f),TextAlign=ContentAlignment.MiddleCenter };
-        hide.Click+=delegate { userHidden=true; Hide(); }; tips.SetToolTip(hide,"收起；在聊天中说“打开额度状态栏”即可请求恢复");
-        Controls.Add(hide);
-        primaryTitle.Visible=false; weeklyTitle.Visible=false; primary.Visible=false; weekly.Visible=false; hide.Visible=false;
         // A short click opens details; a movement beyond the system threshold drags.
         MouseDown+=delegate(object sender,MouseEventArgs e) {if(e.Button==MouseButtons.Left){pointerDown=true;dragging=false;pointerOrigin=Cursor.Position;windowOrigin=Location;Capture=true;}};
         MouseMove+=delegate(object sender,MouseEventArgs e) {if(!pointerDown)return;Point current=Cursor.Position;int dx=current.X-pointerOrigin.X,dy=current.Y-pointerOrigin.Y;if(!dragging && (Math.Abs(dx)>=SystemInformation.DragSize.Width/2 || Math.Abs(dy)>=SystemInformation.DragSize.Height/2)){dragging=true;CloseDetails();}if(dragging)Location=new Point(windowOrigin.X+dx,windowOrigin.Y+dy);};
@@ -525,8 +629,6 @@ public sealed class QuotaWidget : Form {
             minimizeHook=SetWinEventHook(0x16,0x17,IntPtr.Zero,focusCallback,0,0,0);
             moveHook=SetWinEventHook(0x800B,0x800B,IntPtr.Zero,focusCallback,0,0,0);
         }
-        float dpiScale=GetDpiForSystem()/96f*0.96f;
-        if(dpiScale!=1f) Scale(new SizeF(dpiScale,dpiScale));
         UpdateShape();
         LoadPosition();
         Render();
@@ -539,23 +641,6 @@ public sealed class QuotaWidget : Form {
                 if(t.IsFaulted) { var ignored=t.Exception; }
             }); };
     }
-    void SetupLabel(Label label,int x,int y,int width) {
-        label.SetBounds(x,y,width,27); label.Font=new Font("Microsoft YaHei UI",9.6f,FontStyle.Regular);
-        label.BackColor=Color.Transparent;
-        label.TextAlign=ContentAlignment.MiddleLeft; label.AutoEllipsis=false;
-        label.MouseDown+=DragWindow; label.ContextMenuStrip=ContextMenuStrip; Controls.Add(label);
-    }
-    void DragWindow(object s,MouseEventArgs e) {
-        if(e.Button!=MouseButtons.Left) return;
-        dragging=true;
-        try {
-            ReleaseCapture(); SendMessage(Handle,0xA1,new IntPtr(2),IntPtr.Zero);
-        } finally {
-            // Save the final mouse-selected offset before resuming app-window tracking.
-            FinishDrag(); dragging=false;
-        }
-    }
-    void Toggle() { userHidden=!userHidden; if(userHidden) Hide(); else { nextQuery=DateTime.MinValue; SyncToApp(); } }
     void OnWindowEvent(IntPtr hook,uint evt,IntPtr hwnd,int objectId,int childId,uint thread,uint time) {
         if(IsDisposed || Disposing) return;
         if(evt==0x800B && (hwnd!=appWindow || objectId!=0 || childId!=0)) return;
@@ -577,37 +662,19 @@ public sealed class QuotaWidget : Form {
             lastSuccess=DateTime.Parse(Convert.ToString(cached["lastSuccessUtc"]),null,System.Globalization.DateTimeStyles.RoundtripKind).ToUniversalTime();
         } catch { }
     }
+    static readonly string PositionPath=Path.Combine(Root,"horizontal-position.json");
     void LoadPosition() {
-        try {var anchor=Json.Deserialize<Dictionary<string,object>>(File.ReadAllText(Path.Combine(Root,"magnet.json")));
-            magnetX=Convert.ToInt32(anchor["offsetX"]);magnetY=Convert.ToInt32(anchor["offsetY"]);
-            if(anchor.ContainsKey("bottomAligned"))magnetBottom=Convert.ToBoolean(anchor["bottomAligned"]);
-            if(anchor.ContainsKey("radiusDip"))magnetRadiusDip=Math.Max(4,Math.Min(100,Convert.ToInt32(anchor["radiusDip"])));
-        }catch{}
-
-        try { var saved=Json.Deserialize<Dictionary<string,object>>(File.ReadAllText(Path.Combine(Root,"sidebar-position.json")));
-            if(saved.ContainsKey("magnetSnapped"))magnetSnapped=Convert.ToBoolean(saved["magnetSnapped"]);
-            if(saved.ContainsKey("offsetX")) { offsetX=Convert.ToInt32(saved["offsetX"]); offsetY=Convert.ToInt32(saved["offsetY"]); }
-            var p=new Point(Convert.ToInt32(saved["x"]),Convert.ToInt32(saved["y"]));
-            foreach(var screen in Screen.AllScreens) if(screen.WorkingArea.Contains(new Rectangle(p,Size))) { Location=p; break; }
+        if(previewMode)return;
+        try {
+            var saved=Json.Deserialize<Dictionary<string,int>>(File.ReadAllText(PositionPath));
+            int x=saved["offsetX"],y=saved["offsetY"];
+            offsetX=x;offsetY=y;
         } catch { }
     }
-    bool TryGetSavedOffset(out Point savedOffset) {
-        savedOffset=new Point(offsetX,offsetY);
-        RECT rect;
-        if(appWindow!=IntPtr.Zero) {
-            // Minimized windows have an offscreen sentinel rectangle. Preserve
-            // the saved offset when closing while the app is hidden/minimized.
-            if(!IsMainAppFrame(appWindow)||!IsWindowVisible(appWindow)||IsIconic(appWindow)||!GetWindowRect(appWindow,out rect))return false;
-            savedOffset=magnetSnapped?new Point(magnetX,magnetY):new Point(Left-rect.Left,Top-rect.Top);
-        }
-        return true;
+    void SavePosition() {
+        if(previewMode)return;
+        try {File.WriteAllText(PositionPath,Json.Serialize(new {offsetX,offsetY}));} catch {}
     }
-    void SavePosition() { if(previewMode)return;try {
-        Point savedOffset;
-        if(!TryGetSavedOffset(out savedOffset))return;
-        offsetX=savedOffset.X;offsetY=savedOffset.Y;
-        File.WriteAllText(Path.Combine(Root,"sidebar-position.json"),Json.Serialize(new { x=Left,y=Top,offsetX=offsetX,offsetY=offsetY,magnetSnapped=magnetSnapped }));
-    } catch { } }
     void SyncToApp() {
         var syncWatch=Stopwatch.StartNew();
         try { SyncToAppCore(); } finally { maxSyncMs=Math.Max(maxSyncMs,syncWatch.Elapsed.TotalMilliseconds); }
@@ -687,7 +754,7 @@ public sealed class QuotaWidget : Form {
     void SyncToAppCore(IntPtr foreground) {
         // Windows' native move loop still dispatches timer/window events. Do not
         // restore the previous saved position while the mouse is moving us.
-        if(dragging) return;
+        if(dragging||confirming) return;
         uint pid;
         GetWindowThreadProcessId(foreground,out pid);
         bool appActive=false;
@@ -729,14 +796,19 @@ public sealed class QuotaWidget : Form {
         bool startupPlaying=startupSurface!=IntPtr.Zero&&IsWindow(startupSurface);
         if(userHidden || startupPlaying || !appActive || !IsMainAppFrame(appWindow) || !IsWindowVisible(appWindow) || IsIconic(appWindow) || !GetWindowRect(appWindow,out rect)) { CloseDetails(); if(Visible) Hide(); return; }
         Rectangle button;
-        if(!TryButtonBounds(rect,out button)){ CloseDetails(); if(Visible)Hide(); return; }
+        var frame=Rectangle.FromLTRB(rect.Left,rect.Top,rect.Right,rect.Bottom);
+        bool found=TryButtonBounds(rect,out button);
+        if(!found&&offsetX<0){CloseDetails();if(Visible)Hide();return;}
         var positionWatch=Stopwatch.StartNew();
-        Point relative;
-        if(offsetX>=0) relative=FitOffset(offsetX,offsetY,new Size(rect.Right-rect.Left,rect.Bottom-rect.Top),Size);
-        else relative=FitOffset(button.Right-rect.Left+(int)Math.Round(12*GetDpiForSystem()/96.0),button.Bottom-rect.Top-Height,new Size(rect.Right-rect.Left,rect.Bottom-rect.Top),Size);
-        var targetPosition=new Point(rect.Left+relative.X,rect.Top+relative.Y);
+        Point targetPosition;
+        if(offsetX<0)targetPosition=FooterPosition(frame,button);
+        else {
+            SizeCard(found?button.Left-frame.Left-Px(6)-Math.Max(Px(94),button.Height*2):Px(212));
+            var relative=FitOffset(offsetX,offsetY,frame.Size,Size);
+            targetPosition=new Point(frame.Left+relative.X,frame.Top+relative.Y);
+        }
         if(Location!=targetPosition){ Location=targetPosition;cardNeedsPaint=true;Invalidate(); }
-        if(details!=null&&!details.IsDisposed) {var pos=new Point(Right+(int)(6*ClientSize.Width/50f), Math.Max(rect.Top,Bottom-details.Height));if(details.Location!=pos){details.Location=pos;details.Invalidate();}}
+        PlaceDetails();
         // The renderer publishes its actual background reveal alpha, so the
         // quota fades on the same frames instead of using a separate clock.
         var activeSurface=GetProp(appWindow,"CodexStartupAnimationActiveSurfaceOyzy2");
@@ -774,7 +846,7 @@ public sealed class QuotaWidget : Form {
         if(startingQuery!=null && startingQuery.IsCompleted) {
             try {
                 var ready=startingQuery.Result;
-                primaryText=ready.Primary; weeklyText=ready.Weekly; if(plan!=ready.Plan) { plan=ready.Plan; int height=(int)Math.Round((plan=="Pro"?104:196)*ClientSize.Width/50.0); ClientSize=new Size(ClientSize.Width,height); UpdateShape(); cardNeedsPaint=true; } if(ready.CreditCount!="当前数据未提供" && creditCountForDetails==""){creditCount=ready.CreditCount;creditExpiry=ready.CreditExpiry;}
+                primaryText=ready.Primary; weeklyText=ready.Weekly; if(plan!=ready.Plan){plan=ready.Plan;SyncToApp();} if(ready.CreditCount!="当前数据未提供" && creditCountForDetails==""){creditCount=ready.CreditCount;creditExpiry=ready.CreditExpiry;}
                 lastSuccess=DateTime.UtcNow; failed=false;
             } catch { failed=true; nextQuery=DateTime.UtcNow.AddSeconds(5); }
             startingQuery=null;
@@ -892,136 +964,111 @@ public sealed class QuotaWidget : Form {
     static Task<PendingQuery> LaunchProbeAsync(Func<PendingQuery> factory) { return Task.Run(factory); }
     void Render() {
         // Keep the previous reading throughout refresh and transient failures.
-        SetIfChanged(primary,BodyDisplay(primaryText)); SetIfChanged(weekly,BodyDisplay(weeklyText));
-        primary.ForeColor=Color.FromArgb(126,216,183);
-        weekly.ForeColor=Color.FromArgb(200,205,218);
-        primaryTitle.ForeColor=primary.ForeColor; weeklyTitle.ForeColor=weekly.ForeColor;
         string key=plan+"\n"+primaryText+"\n"+weeklyText+"\n"+creditCount+"\n"+creditExpiry+"\n"+subscriptionExpiry;
-        if(lastLayoutKey!=key){lastLayoutKey=key;cardNeedsPaint=true;Invalidate(); if(details!=null&&!details.IsDisposed){details.Plan=plan;details.Primary=primaryText;details.Weekly=weeklyText;details.CreditCount=creditCount;details.CreditExpiry=creditExpiry;details.SubscriptionExpiry=subscriptionExpiry;details.UpdatePanelSize();}}
-        string detail=primaryText+"\n"+weeklyText+"\n右键打开菜单";
+        if(lastLayoutKey!=key){lastLayoutKey=key;cardNeedsPaint=true;Invalidate(); if(details!=null&&!details.IsDisposed){details.Plan=plan;details.Primary=primaryText;details.Weekly=weeklyText;details.CreditCount=creditCount;details.CreditExpiry=creditExpiry;details.SubscriptionExpiry=subscriptionExpiry;details.UpdatePanelSize();PlaceDetails();}}
+        string detail=(plan=="Pro"?"":primaryText+"\n")+weeklyText;
+        if(failed)detail+=lastSuccess==DateTime.MinValue?"\n刷新失败，等待重试":"\n刷新失败，上次更新于 "+lastSuccess.ToLocalTime().ToString("M/d HH:mm");
+        detail+="\n单击展开 · 拖动移位 · 右键菜单";
         if(lastTooltip!=detail) {
             lastTooltip=detail;
             tips.SetToolTip(this,detail);
-            tips.SetToolTip(primary,detail); tips.SetToolTip(weekly,detail);
-            tips.SetToolTip(primaryTitle,detail); tips.SetToolTip(weeklyTitle,detail);
         }
     }
-    void DrawCard(Graphics graphics) {
-        float scale=ClientSize.Width/50f;
-        if(plan!="Pro") DrawRing(graphics,primaryText, "5h额度", 7f*scale,scale);
-        DrawRing(graphics,weeklyText, "周额度", (plan=="Pro"?7f:99f)*scale,scale);
+    void DrawCard(Graphics g) {
+        g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+        int split=plan=="Pro"?0:(int)Math.Round(ClientSize.Width*.411);
+        if(split>0) {
+            DrawUsage(g,primaryText,"5h",0,split);
+            using(var line=new Pen(cardTheme.Line,Math.Max(1,uiScale)))
+                g.DrawLine(line,split,Px(9),split,Height-Px(9));
+        }
+        DrawUsage(g,weeklyText,"周",split,ClientSize.Width-split);
     }
-    void DrawRing(Graphics graphics,string value,string label,float top,float scale) {
-        var m=Regex.Match(value??"", @"剩余\s+([0-9.]+)%");
-        double remaining=0; bool valid=m.Success&&Double.TryParse(m.Groups[1].Value,out remaining);
-        Color color=remaining<=25?Color.FromArgb(232,85,95):remaining<=50?Color.FromArgb(224,181,105):remaining<=75?Color.FromArgb(105,177,206):Color.FromArgb(102,205,172);
-        color=cardTheme.Ring(color);
-        float diameter=30*scale, left=10*scale;
-        var rect=new RectangleF(left,top,diameter,diameter);
-        using(var track=new Pen(cardTheme.Track,3.7f*scale)) graphics.DrawEllipse(track,rect);
-        using(var arc=new Pen(color,3.7f*scale)) {arc.StartCap=LineCap.Round;arc.EndCap=LineCap.Round;if(valid&&remaining>0)graphics.DrawArc(arc,rect,-90,(float)(remaining*3.6));}
-        using(var fmt=new StringFormat { Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center })
-        using(var numberFont=new Font("Microsoft YaHei UI",13f*scale,FontStyle.Bold,GraphicsUnit.Pixel))
-        using(var labelFont=new Font("Microsoft YaHei UI",11.2f*scale,FontStyle.Regular,GraphicsUnit.Pixel))
-        using(var numberBrush=new SolidBrush(cardTheme.Text))
-        using(var labelBrush=new SolidBrush(cardTheme.Muted)) {
-            graphics.DrawString(valid?m.Groups[1].Value+"%":"—",numberFont,numberBrush,new RectangleF(0,top+34*scale,50*scale,17*scale),fmt);
-            var labelBounds=new RectangleF(0,top+51*scale,50*scale,13*scale);
-            graphics.DrawString(label,labelFont,labelBrush,labelBounds,fmt);
-            if(cardTheme.Light) graphics.DrawString(label,labelFont,labelBrush,new RectangleF(0.12f*scale,top+51*scale,50*scale,13*scale),fmt);
-            var reset=Regex.Match(value??"", @"（([^）]+)）");
-            string text=reset.Success?reset.Groups[1].Value.Replace(" 重置",""):"—";
-            using(var resetFont=new Font("Microsoft YaHei UI",11.2f*scale,FontStyle.Regular,GraphicsUnit.Pixel)) {
-                var pieces=text.Split(new[]{' '},StringSplitOptions.RemoveEmptyEntries);
-                if(pieces.Length>1) {
-                    DrawFitted(graphics,pieces[0],resetFont,labelBrush,new RectangleF(1*scale,top+65*scale,48*scale,14*scale),fmt,cardTheme.Light);
-                    DrawFitted(graphics,pieces[1],resetFont,labelBrush,new RectangleF(1*scale,top+79*scale,48*scale,14*scale),fmt,cardTheme.Light);
-                } else DrawFitted(graphics,text,resetFont,labelBrush,new RectangleF(1*scale,top+65*scale,48*scale,15*scale),fmt,cardTheme.Light);
-            }
+    void DrawUsage(Graphics g,string value,string label,int x,int width) {
+        var m=Regex.Match(value??"", @"剩余\s+([0-9.,]+)%");
+        double remaining=0;
+        bool valid=m.Success&&Double.TryParse(m.Groups[1].Value,out remaining);
+        var reset=Regex.Match(value??"", @"（([^）]+)）");
+        string time=reset.Success?reset.Groups[1].Value.Replace(" 重置","").Replace("月","/").Replace("日",""):"—";
+        Color color=valid?cardTheme.QuotaColor(remaining):cardTheme.Muted;
+        float s=uiScale;
+        float d=Math.Min(26*s,width*(label=="周"?.235f:.32f));
+        float pad=Math.Min(9*s,width*.078f);
+        var ring=new RectangleF(x+pad,(Height-d)/2,d,d);
+        using(var track=new Pen(cardTheme.Track,2.8f*s))g.DrawEllipse(track,ring);
+        using(var arc=new Pen(color,2.8f*s)) {
+            arc.StartCap=arc.EndCap=LineCap.Round;
+            if(valid&&remaining>=100)g.DrawEllipse(arc,ring);
+            else if(valid&&remaining>0)g.DrawArc(arc,ring,-90,(float)(remaining*3.6));
+        }
+        using(var center=new StringFormat(StringFormat.GenericTypographic){Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center,FormatFlags=StringFormatFlags.NoWrap})
+        using(var text=new SolidBrush(cardTheme.Text))
+        using(var number=new SolidBrush(color))
+        using(var muted=new SolidBrush(cardTheme.Muted))
+        using(var small=new Font("Microsoft YaHei UI",Math.Min(11*s,d*.47f),FontStyle.Bold,GraphicsUnit.Pixel)) {
+            g.DrawString(label,small,text,ring,center);
+            float left=ring.Right+Math.Min(8*s,pad);
+            float available=x+width-left-pad*.55f;
+            DrawFitted(g,valid?m.Groups[1].Value+"%":"—",15*s,FontStyle.Bold,number,left,12.5f*s,available);
+            DrawFitted(g,time,11.5f*s,FontStyle.Regular,muted,left,29.8f*s,available);
         }
     }
-    static void DrawFitted(Graphics graphics,string text,Font font,Brush brush,RectangleF bounds,StringFormat center,bool light) {
-        var measured=graphics.MeasureString(text,font,Int32.MaxValue,StringFormat.GenericTypographic);
-        float ratio=Math.Min(1f,bounds.Width/(measured.Width*(light?1.05f:1.2f)));
-        using(var sized=new Font(font.FontFamily,font.Size*ratio,font.Style,GraphicsUnit.Pixel))
-        using(var format=(StringFormat)center.Clone()) {format.FormatFlags|=StringFormatFlags.NoWrap;graphics.DrawString(text,sized,brush,bounds,format); if(light) { var shifted=bounds; shifted.X+=0.12f; graphics.DrawString(text,sized,brush,shifted,format); }}
+    static void DrawFitted(Graphics g,string text,float size,FontStyle style,Brush brush,float x,float y,float available) {
+        using(var format=new StringFormat(StringFormat.GenericTypographic){LineAlignment=StringAlignment.Center,FormatFlags=StringFormatFlags.NoWrap})
+        using(var font=new Font("Microsoft YaHei UI",size,style,GraphicsUnit.Pixel)) {
+            float measured=g.MeasureString(text,font,Int32.MaxValue,format).Width;
+            using(var fit=new Font(font.FontFamily,size*Math.Min(1f,available/Math.Max(1,measured)),style,GraphicsUnit.Pixel))
+                g.DrawString(text,fit,brush,x,y,format);
+        }
     }
     void CloseDetails() { if(mouseHook!=IntPtr.Zero){UnhookWindowsHookEx(mouseHook);mouseHook=IntPtr.Zero;mouseHookCallback=null;} if(details!=null){details.Close(); details.Dispose(); details=null;} }
+    void ConfirmRemoval() {
+        if(confirming||previewMode)return;
+        confirming=true;
+        try {
+            var answer=MessageBox.Show(this,"卸载后，将删除悬浮窗程序、位置记录、显示缓存和它的快捷方式。\n\n保留 Codex、账号数据、独立查询工具和升级备份。\n\n确定卸载吗？",
+                "卸载 Codex 额度悬浮窗",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2);
+            if(answer!=DialogResult.Yes)return;
+            string script=Path.Combine(Root,"remove-widget.ps1");
+            if(!File.Exists(script))throw new FileNotFoundException("请先运行安装包中的 install.cmd，或使用 uninstall.cmd 卸载已安装的版本。");
+            var info=new ProcessStartInfo {
+                FileName=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),@"WindowsPowerShell\v1.0\powershell.exe"),
+                Arguments="-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File \""+script+"\" -WaitForPid "+GetCurrentProcessId(),
+                UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=Path.GetTempPath()
+            };
+            using(var helper=Process.Start(info)) {
+                if(helper==null)throw new Exception("卸载程序未能启动。");
+            }
+            Environment.ExitCode=42;
+            BeginInvoke((Action)Close);
+        } catch(Exception ex) {
+            MessageBox.Show(this,ex.Message,"无法卸载",MessageBoxButtons.OK,MessageBoxIcon.Error);
+        } finally {confirming=false;}
+    }
     void ToggleDetails() {
         if(details!=null){CloseDetails(); return;}
-        details=new QuotaDetails(ClientSize.Width/50f) {Plan=plan,Primary=primaryText,Weekly=weeklyText,CreditCount=creditCount,CreditExpiry=creditExpiry,SubscriptionExpiry=subscriptionExpiry};
+        details=new QuotaDetails(uiScale) {Plan=plan,Primary=primaryText,Weekly=weeklyText,CreditCount=creditCount,CreditExpiry=creditExpiry,SubscriptionExpiry=subscriptionExpiry};
         details.BackgroundOwner=appWindow;
         details.ApplyTheme(cardTheme);
         details.UpdatePanelSize();
-        RECT frame; int top=GetWindowRect(appWindow,out frame)?frame.Top:0;
-        details.Location=new Point(Right+(int)(6*ClientSize.Width/50f),Math.Max(top,Bottom-details.Height));
+        details.RemoveRequested+=ConfirmRemoval;
+        PlaceDetails();
         details.Show(this);
         mouseHookCallback=OnMouseHook;
         mouseHook=SetWindowsHookEx(14,mouseHookCallback,GetModuleHandle(null),0);
         if(mouseHook==IntPtr.Zero){CloseDetails();}
     }
-    static Rectangle MeasureInk(string text,Font font,int height) {
-        using(var bitmap=new Bitmap(1024,height)) {
-            bitmap.SetResolution(GetDpiForSystem(),GetDpiForSystem());
-            using(var graphics=Graphics.FromImage(bitmap)) {
-                graphics.Clear(Color.Black);
-                TextRenderer.DrawText(graphics,text,font,new Rectangle(0,0,bitmap.Width,bitmap.Height),Color.White,
-                    TextFormatFlags.NoPadding|TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine|TextFormatFlags.VerticalCenter);
-            }
-            // Scan one copied pixel buffer, not tens of thousands of synchronous
-            // GDI+ GetPixel calls which used to block foreground event handling.
-            int left=bitmap.Width,right=-1;
-            var bits=bitmap.LockBits(new Rectangle(0,0,bitmap.Width,bitmap.Height),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
-            try {
-                int stride=Math.Abs(bits.Stride);
-                var pixels=new byte[stride*bitmap.Height];
-                Marshal.Copy(bits.Scan0,pixels,0,pixels.Length);
-                for(int y=0;y<bitmap.Height;y++) for(int x=0;x<bitmap.Width;x++) {
-                    int at=y*stride+x*4;
-                    if(pixels[at]>8 || pixels[at+1]>8 || pixels[at+2]>8) { left=Math.Min(left,x);right=Math.Max(right,x); }
-                }
-            } finally { bitmap.UnlockBits(bits); }
-            return right<0 ? Rectangle.Empty : new Rectangle(left,0,right-left+1,height);
-        }
-    }
-    void FitTextWidth() {
-        if(dragging) return;
-        string key=primary.Text+"\n"+weekly.Text;
-        if(lastLayoutKey==key) return;
-        lastLayoutKey=key;
-        var titleInk=MeasureInk(primaryTitle.Text,primaryTitle.Font,primaryTitle.Height);
-        int margin=primaryTitle.Left+titleInk.Left;
-        int primaryRight=MeasureInk(primary.Text,primary.Font,primary.Height).Right;
-        int weeklyRight=MeasureInk(weekly.Text,weekly.Font,weekly.Height).Right;
-        int textRight=primary.Left+Math.Max(primaryRight,weeklyRight);
-        // Leave the same visible margin after the last glyph as before the title.
-        int width=Math.Max(textRight+margin,(int)Math.Round(140*GetDpiForSystem()/96.0));
-        ClientSize=new Size(width,ClientSize.Height);
-        primary.Width=primaryRight+4; weekly.Width=weeklyRight+4;
-        hide.Left=ClientSize.Width-hide.Width-(int)Math.Round(GetDpiForSystem()/96.0);
-        hide.BringToFront(); UpdateShape(); Invalidate();
-    }
-    static void SetIfChanged(Label label,string text) { if(label.Text!=text) label.Text=text; }
-    public static string BodyDisplay(string text) { int i=(text??"").IndexOf('：'); return i>=0?text.Substring(i):"：—"; }
     static string NormalizeDisplay(string text) { int i=(text??"").IndexOf('·'); return i>=0?text.Substring(0,i).TrimEnd()+"（"+text.Substring(i+1).Trim()+"）":text; }
     public static string PercentDisplay(string text) { var m=Regex.Match(text??"","剩余\\s+([0-9.]+%)"); return m.Success?"剩余 "+m.Groups[1].Value:"—"; }
     public static string ResetDisplay(string text) { int i=(text??"").IndexOf('·'); return i>=0?text.Substring(i+1).Trim():"暂无数据"; }
     void WriteStatus() {
-        string snapshot=Json.Serialize(new { primary=primaryText,weekly=weeklyText,subscriptionExpiry=subscriptionExpiry,creditCount=creditCount,failed=failed,lastSuccessUtc=lastSuccess.ToString("o"),refreshSeconds=5,offsetX=offsetX,offsetY=offsetY,magnetEnabled=true,magnetSnapped=magnetSnapped,magnetX=magnetX,magnetY=magnetY,magnetRadiusDip=magnetRadiusDip,magnetBottomAligned=magnetBottom,focusHookActive=focusHook!=IntPtr.Zero,focusPollMs=poll.Interval,mainWindowAnchorOnly=true,trayKeepsWidgetVisible=true,visibilityIndependentOfFocus=true,fullOcclusionHides=true,stackedWithGpt=true,probeStartupOffUiThread=true,fullProbeOffUiThread=true,maxTickMs=Math.Round(maxTickMs,2),maxSyncMs=Math.Round(maxSyncMs,2),maxRenderMs=Math.Round(maxRenderMs,2),maxMetadataMs=Math.Round(maxMetadataMs,2),maxPositionMs=Math.Round(maxPositionMs,2),maxShowMs=Math.Round(maxShowMs,2) });
+        string snapshot=Json.Serialize(new { primary=primaryText,weekly=weeklyText,subscriptionExpiry=subscriptionExpiry,creditCount=creditCount,failed=failed,lastSuccessUtc=lastSuccess.ToString("o"),refreshSeconds=5,offsetX=offsetX,offsetY=offsetY,layout="horizontal",autoPosition=offsetX<0,focusHookActive=focusHook!=IntPtr.Zero,focusPollMs=poll.Interval,mainWindowAnchorOnly=true,trayKeepsWidgetVisible=true,visibilityIndependentOfFocus=true,fullOcclusionHides=true,stackedWithGpt=true,probeStartupOffUiThread=true,fullProbeOffUiThread=true,maxTickMs=Math.Round(maxTickMs,2),maxSyncMs=Math.Round(maxSyncMs,2),maxRenderMs=Math.Round(maxRenderMs,2),maxMetadataMs=Math.Round(maxMetadataMs,2),maxPositionMs=Math.Round(maxPositionMs,2),maxShowMs=Math.Round(maxShowMs,2) });
         Task.Run(delegate { try { File.WriteAllText(Path.Combine(Root,"display-status.json"),snapshot); } catch { } });
-    }
-    static void AssertRenderedMargins(Bitmap image,int top,int bottom) {
-        int first=image.Width,last=-1;
-        for(int x=0;x<image.Width;x++) for(int y=top;y<bottom;y++) {
-            var pixel=image.GetPixel(x,y);
-            if(pixel.R>110 && pixel.G>110 && pixel.B>110) { first=Math.Min(first,x);last=Math.Max(last,x); }
-        }
-        if(last<0 || Math.Abs(first-(image.Width-1-last))>2) throw new Exception("Unequal rendered margins: left="+first+" right="+(image.Width-1-last));
     }
     static void TrayBindingTest() {
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        string positionPath=Path.Combine(Root,"sidebar-position.json"), savedPosition=File.ReadAllText(positionPath);
+        string positionPath=PositionPath, savedPosition=File.Exists(PositionPath)?File.ReadAllText(PositionPath):null;
         var foregroundBefore=GetForegroundWindow();
         var foregroundStages=new List<string>();
         Action<string> recordForeground=delegate(string stage){foregroundStages.Add(stage+"="+GetForegroundWindow());};
@@ -1040,7 +1087,7 @@ public sealed class QuotaWidget : Form {
             check(IsMainAppFrame(main)&&IsMainAppFrame(second)&&!IsMainAppFrame(tray)&&!IsMainAppFrame(owned),"Frame/menu classification failed");
             using(var widget=new QuotaWidget(true)) {
                 widget.cachedForegroundPid=GetCurrentProcessId();widget.cachedForegroundName="ChatGPT";
-                widget.magnetSnapped=false;widget.offsetX=107;widget.offsetY=100;
+                widget.offsetX=107;widget.offsetY=100;
                 widget.SyncToAppCore(tray);
                 check(widget.appWindow==IntPtr.Zero&&!widget.Visible,"Tray established an initial anchor");
                 widget.SyncToAppCore(main);
@@ -1074,26 +1121,25 @@ public sealed class QuotaWidget : Form {
                 foreach(int alpha in new int[]{0,1250,5000,8750,10000}){
                     SetProp(second,"CodexStartupAnimationRevealOpacityOyzy2",new IntPtr(alpha+1));
                     widget.SyncToAppCore(second);
-                    check(widget.Visible&&Math.Abs(widget.Opacity-alpha/10000.0)<.0001&&widget.Location==secondPosition,"Synchronized reveal opacity failed");
+                    check(widget.Visible&&Math.Abs(widget.cardReveal-alpha/10000.0)<.0001&&widget.Location==secondPosition,"Synchronized reveal opacity failed");
                     check(GetForegroundWindow()==foregroundBefore,"Reveal opacity stole focus");
                 }
                 SetProp(second,"CodexStartupAnimationActiveSurfaceOyzy2",new IntPtr(-1));
                 SetProp(second,"CodexStartupAnimationRevealOpacityOyzy2",new IntPtr(1));
-                widget.SyncToAppCore(second);check(widget.Opacity==1,"Stale reveal marker could leave widget transparent");
+                widget.SyncToAppCore(second);check(widget.cardReveal==1,"Stale reveal marker could leave widget transparent");
                 RemoveProp(second,"CodexStartupAnimationActiveSurfaceOyzy2");RemoveProp(second,"CodexStartupAnimationRevealOpacityOyzy2");
                 ShowWindow(second,0);widget.SyncToAppCore(second);
                 check(!widget.Visible&&widget.appWindow==second,"Hidden main handling failed");
-                Point offsetToSave;
-                check(!widget.TryGetSavedOffset(out offsetToSave),"Hidden main could corrupt saved offset");
+                check(widget.offsetX==107&&widget.offsetY==100,"Hidden main could corrupt saved offset");
                 ShowWindow(second,4);widget.SyncToAppCore(second);
                 check(widget.Visible&&widget.Location==secondPosition,"Hidden main restore failed");
                 ShowWindow(second,7);widget.SyncToAppCore(second);
                 recordForeground("minimized-probe");
-                check(IsIconic(second)&&!widget.Visible&&!widget.TryGetSavedOffset(out offsetToSave),"Minimized main could corrupt saved offset");
+                check(IsIconic(second)&&!widget.Visible&&widget.offsetX==107&&widget.offsetY==100,"Minimized main could corrupt saved offset");
                 widget.SyncToAppCore(tray);
                 check(!widget.Visible&&widget.appWindow==second,"Tray resurrected widget for minimized main");
                 ShowWindow(second,4);widget.SyncToAppCore(second);
-                check(widget.Visible&&widget.Location==secondPosition&&widget.TryGetSavedOffset(out offsetToSave)&&offsetToSave==new Point(107,100),"Minimized main restore changed offset visible="+widget.Visible+" location="+widget.Location+" expected="+secondPosition+" offset="+offsetToSave+" occluded="+widget.AppFullyOccluded()+" iconic="+IsIconic(second));
+                check(widget.Visible&&widget.Location==secondPosition&&widget.offsetX==107&&widget.offsetY==100,"Minimized main restore changed offset visible="+widget.Visible+" location="+widget.Location+" expected="+secondPosition+" occluded="+widget.AppFullyOccluded()+" iconic="+IsIconic(second));
                 widget.cachedForegroundName="UnrelatedApp";widget.cachedForegroundPid=0;
                 widget.SyncToAppCore(IntPtr.Zero);
                 check(widget.Visible,"Focus loss hid a visible GPT widget");
@@ -1126,7 +1172,7 @@ public sealed class QuotaWidget : Form {
                 widget.Close();
                 recordForeground("widget-close");
             }
-            check(File.ReadAllText(positionPath)==savedPosition,"Test changed saved position");
+            check((File.Exists(positionPath)?File.ReadAllText(positionPath):null)==savedPosition,"Test changed saved position");
             File.WriteAllText(Path.Combine(Root,"tray-binding-test.json"),Json.Serialize(new{passed=true,synchronizedRevealOpacityPassed=true,staleRevealFailOpen=true,captionlessMaximizedFrameSupported=true,trayCycles=50,trayKeepsWidgetVisible=true,initialTrayIgnored=true,mainRestoreStable=true,secondMainSupported=true,ownedDialogIgnored=true,animationSuppressionPreserved=true,minimizedPositionProtected=true,visibilityIndependentOfFocus=true,unionOcclusionTested=true,partialOverlapKeepsWidget=true,uncoverWithoutFocusRestores=true,belowUnrelatedWindows=true,savedPositionUnchanged=true,foregroundBefore=foregroundBefore.ToInt64(),foregroundAfter=GetForegroundWindow().ToInt64(),foregroundStages,foregroundUnchanged=GetForegroundWindow()==foregroundBefore}));
         } finally {
             if(owned!=IntPtr.Zero)DestroyWindow(owned);
@@ -1135,39 +1181,16 @@ public sealed class QuotaWidget : Form {
             if(main!=IntPtr.Zero)DestroyWindow(main);
         }
     }
-        static void MagnetSelfTest() {
-        var target=FitOffset(106,1751,new Size(1600,1100),new Size(580,152));
-        if(target!=new Point(106,948)||!NearMagnet(new Point(126,968),target,40)||NearMagnet(new Point(147,948),target,40))throw new Exception("Magnet radius or normal target failed");
-        IntPtr frame=CreateWindowEx(0,"STATIC","Magnet probe",0x04C70000,-20000,-20000,1600,1100,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero);
-        if(frame==IntPtr.Zero)throw new Exception("Magnet probe creation failed");
-        try {
-            ShowWindow(frame,4);
-            using(var widget=new QuotaWidget(true)) {
-                widget.appWindow=frame;widget.magnetX=106;widget.magnetY=1751;widget.magnetRadiusDip=28;
-                RECT rect;GetWindowRect(frame,out rect);
-                var normal=FitOffset(106,1751,new Size(rect.Right-rect.Left,rect.Bottom-rect.Top),widget.Size);
-                widget.Location=new Point(rect.Left+normal.X+5,rect.Top+normal.Y+5);widget.FinishDrag();
-                if(!widget.magnetSnapped||widget.offsetX!=106||widget.offsetY!=1751||widget.Location!=new Point(rect.Left+normal.X,rect.Top+normal.Y))throw new Exception("Normal release did not snap to canonical anchor");
-                Point saved;if(!widget.TryGetSavedOffset(out saved)||saved!=new Point(106,1751))throw new Exception("Normal clamp overwrote canonical anchor");
-                var maximized=FitOffset(widget.offsetX,widget.offsetY,new Size(1800,2000),widget.Size);
-                if(maximized!=FitOffset(106,1751,new Size(1800,2000),widget.Size)||FitOffset(widget.offsetX,widget.offsetY,new Size(rect.Right-rect.Left,rect.Bottom-rect.Top),widget.Size)!=normal)throw new Exception("Mode round trip lost mapped positions");
-                widget.Location=new Point(rect.Left+normal.X+200,rect.Top+normal.Y);widget.FinishDrag();
-                if(widget.magnetSnapped||widget.offsetX!=normal.X+200)throw new Exception("Far release could not detach");
-                widget.Location=new Point(rect.Left+normal.X,rect.Top+normal.Y);widget.FinishDrag();
-                if(!widget.magnetSnapped||widget.offsetY!=1751)throw new Exception("Reattach failed");
-                widget.magnetBottom=true;widget.magnetX=102;
-                foreach(var dimensions in new[]{new Size(1600,1100),new Size(2800,1800),new Size(3200,2200)}) {
-                    var bottom=widget.MagnetOffset(dimensions);
-                    if(bottom.X!=102||bottom.Y+widget.Height!=dimensions.Height)throw new Exception("Bottom alignment changed across window modes");
-                }
-                var bottomTarget=widget.MagnetOffset(new Size(rect.Right-rect.Left,rect.Bottom-rect.Top));
-                widget.Location=new Point(rect.Left+bottomTarget.X+4,rect.Top+bottomTarget.Y-4);widget.FinishDrag();
-                if(!widget.magnetSnapped||widget.Location.Y+widget.Height!=rect.Bottom||widget.Location.X-rect.Left!=102)throw new Exception("Bottom magnet release failed");
-            }
-        }finally{DestroyWindow(frame);}
-    }
     static void SelfTest() {
-        MagnetSelfTest();
+        var area=new Rectangle(-1920,0,1920,1080);
+        var bar=new Rectangle(-1740,960,310,60);
+        var panel=new Size(525,386);
+        var pos=Above(bar,panel,area,9);
+        if(pos.Y+panel.Height!=bar.Top-9||Math.Abs(pos.X+panel.Width/2-(bar.Left+bar.Width/2))>1)
+            throw new Exception("Panel is not centered above the bar");
+        foreach(var point in new[]{area.Location,new Point(-325,1000),new Point(-1920,950)})
+            if(!area.Contains(new Rectangle(Above(new Rectangle(point,bar.Size),panel,area,9),panel)))
+                throw new Exception("Popup outside work area");
         if(!string.Equals(ReadProcessName(GetCurrentProcessId()),Path.GetFileNameWithoutExtension(Application.ExecutablePath),StringComparison.OrdinalIgnoreCase)) throw new Exception("Native foreground process lookup failed");
         int callerThread=Thread.CurrentThread.ManagedThreadId;
         var launch=LaunchProbeAsync(delegate {
@@ -1198,15 +1221,6 @@ public sealed class QuotaWidget : Form {
         if(!FormatWindow("5小时",w,300,false).Contains("变化")) throw new Exception("Window duration mismatch failed");
         if(PercentDisplay("5小时：剩余 73%  ·  18:41 重置")!="剩余 73%") throw new Exception("Value layout failed");
         if(ResetDisplay("5小时：剩余 73%  ·  18:41 重置")!="18:41 重置") throw new Exception("Reset layout failed");
-        using(var font=new Font("Microsoft YaHei UI",10f,FontStyle.Regular))
-        using(var bitmap=new Bitmap(410,76)) {
-            bitmap.SetResolution(96,96);
-            using(var graphics=Graphics.FromImage(bitmap)) {
-            var measured=TextRenderer.MeasureText(graphics,"：剩余 100%（12月31日 23:59 重置）",font,new Size(int.MaxValue,int.MaxValue),TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding);
-            double scale=GetDpiForSystem()/96.0;
-            if(measured.Width>237*scale || measured.Height>27*scale) throw new Exception("Full text exceeds scaled label bounds: "+measured+" scale="+scale);
-            }
-        }
         using(var preview=new QuotaWidget(true)) {
             preview.Opacity=0; preview.Show();
             var handle=preview.Handle;
@@ -1220,30 +1234,54 @@ public sealed class QuotaWidget : Form {
             preview.dragging=false;
             preview.Location=originalPosition;
             if(preview.Region==null || preview.Region.IsVisible(0,0) || !preview.Region.IsVisible(preview.ClientSize.Width/2,preview.ClientSize.Height/2)) throw new Exception("Rounded window shape failed");
-            using(var currentImage=new Bitmap(preview.Width,preview.Height)) {
-                preview.DrawToBitmap(currentImage,new Rectangle(Point.Empty,currentImage.Size));
-                if(preview.weekly.Text.Contains("剩余")) AssertRenderedMargins(currentImage,preview.weekly.Top,preview.weekly.Bottom);
-                currentImage.Save(Path.Combine(Root,"layout-current-preview.png"));
-            }
+            var frame=new Rectangle(0,0,1920,1440);
+            var usage=new Rectangle(517,1353,79,80);
+            var at=preview.FooterPosition(frame,usage);
+            if(at.X+preview.Width>=usage.Left||Math.Abs(at.Y+preview.Height/2-1393)>1||preview.Width<3*preview.Height)
+                throw new Exception("Footer alignment failed");
             preview.primaryText="5小时：剩余 100%（23:59 重置）";
             preview.weeklyText="一周：剩余 100%（12月31日 23:59 重置）";
-            preview.lastSuccess=DateTime.UtcNow; preview.Render();
-            File.WriteAllText(Path.Combine(Root,"layout-metrics.txt"),"client="+preview.ClientSize+" hide="+preview.hide.Bounds+" font="+preview.hide.Font+" primary="+preview.primary.Bounds+" weekly="+preview.weekly.Bounds);
-            Size measured;
-            using(var graphics=preview.CreateGraphics()) measured=TextRenderer.MeasureText(graphics,preview.weekly.Text,preview.weekly.Font,new Size(int.MaxValue,int.MaxValue),TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding);
-            if(MeasureInk(preview.weekly.Text,preview.weekly.Font,preview.weekly.Height).Right>preview.weekly.Width || measured.Height>preview.weekly.Height) throw new Exception("Rendered text clipped: "+measured+" label="+preview.weekly.Size);
-            if(preview.primary.Left!=preview.weekly.Left || preview.primary.Font.Size!=preview.weekly.Font.Size || preview.primary.Font.Size!=preview.primaryTitle.Font.Size) throw new Exception("Colon alignment or font size mismatch");
-            if(preview.primary.Right>preview.hide.Left) throw new Exception("First-row label overlaps minimize button");
-            string oldReading=preview.primary.Text;
-            preview.lastSuccess=DateTime.UtcNow.AddHours(-1); preview.failed=true; preview.Render();
-            if(preview.primary.ForeColor!=Color.FromArgb(126,216,183) || preview.primaryTitle.ForeColor!=preview.primary.ForeColor || preview.primary.Text!=oldReading) throw new Exception("Stale reading changed color or text");
-            using(var image=new Bitmap(preview.Width,preview.Height)) {
-                preview.DrawToBitmap(image,new Rectangle(Point.Empty,image.Size));
-                AssertRenderedMargins(image,preview.weekly.Top,preview.weekly.Bottom);
-                image.Save(Path.Combine(Root,"layout-preview.png"));
+            preview.Render();
+            foreach(string mode in new[]{"wide","narrow","pro","missing"}) {
+                preview.plan=mode=="pro"?"Pro":"Plus";
+                if(mode=="missing")preview.primaryText=preview.weeklyText="数据不可用";
+                preview.SizeCard(mode=="narrow"?0:preview.Px(212));
+                using(var image=new Bitmap(preview.Width,preview.Height)) {
+                    preview.DrawToBitmap(image,new Rectangle(Point.Empty,image.Size));
+                    image.Save(Path.Combine(Root,"layout-"+mode+".png"));
+                }
+                if(mode=="pro"&&preview.Width!=preview.Px(126))throw new Exception("Pro width");
+            }
+            using(var detail=new QuotaDetails(preview.uiScale)){
+                detail.CreditExpiry="A\nB\nC";detail.UpdatePanelSize();
+                var remove=detail.Controls[0];
+                // Simulate a fresh opaque WinForms buffer for both hover states.
+                var flags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
+                foreach(bool light in new[]{true,false}) {
+                    detail.ApplyTheme(CardTheme.Parse("",light));
+                    foreach(string phase in new[]{"OnMouseEnter","OnMouseLeave"}) {
+                        remove.GetType().GetMethod(phase,flags).Invoke(remove,new object[]{EventArgs.Empty});
+                        using(var bitmap=new Bitmap(remove.Width,remove.Height))
+                        using(var graphics=Graphics.FromImage(bitmap))
+                        using(var paint=new PaintEventArgs(graphics,remove.ClientRectangle)) {
+                            graphics.Clear(Color.Black);
+                            remove.GetType().GetMethod("OnPaint",flags).Invoke(remove,new object[]{paint});
+                            foreach(int x in new[]{0,remove.Width-1})
+                                foreach(int y in new[]{0,remove.Height-1})
+                                    if(bitmap.GetPixel(x,y).ToArgb()!=detail.BackColor.ToArgb())
+                                        throw new Exception("Trash button background mismatch: "+phase);
+                        }
+                    }
+                }
+                int requests=0;detail.RemoveRequested+=delegate {requests++;};
+                typeof(Button).GetMethod("OnClick",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).Invoke(remove,new object[]{EventArgs.Empty});
+                if(requests!=1)throw new Exception("Trash click did not request confirmation");
+                if(!detail.ClientRectangle.Contains(remove.Bounds)||remove.Left<detail.Width*.8||remove.Top<detail.Height*.7)throw new Exception("Trash location");
+                detail.AvailableHeight=preview.Px(150);detail.UpdatePanelSize();
+                if(!detail.VerticalScroll.Visible)throw new Exception("Details must scroll near top");
             }
             preview.poll.Dispose(); preview.tips.Dispose();
         }
-        File.WriteAllText(Path.Combine(Root,"test-result.txt"),"PASS: magnet release radius, detach/reattach, canonical anchor persistence and mode mapping; asynchronous probe startup with responsive UI timer, tool-window style and handle recreation, percentage, missing/null values, duration, full text, equal rendered margins, drag tracking guard, taskbar/start-menu focus classification");
+        File.WriteAllText(Path.Combine(Root,"test-result.txt"),"PASS: horizontal layout, footer alignment, upward popup, scrolling, Pro, corner placement, drag, async probes and visibility. DPI="+GetDpiForSystem());
     }
 }
