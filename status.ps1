@@ -1,3 +1,12 @@
+﻿<#
+.SYNOPSIS
+    检查安装路径、运行进程和额度刷新状态。
+.DESCRIPTION
+    读取本机已有的状态文件。LastRefreshUtc 是上次成功刷新的 UTC 时间。
+    ProbeFailed 为 True 时，显示的额度可能是上次成功读取的结果。
+.EXAMPLE
+    .\status.ps1
+#>
 $ErrorActionPreference = 'Stop'
 $installRoot = Join-Path $env:LOCALAPPDATA 'CodexQuotaTools'
 $widget = Join-Path $installRoot 'quota-widget\QuotaWidget.exe'
