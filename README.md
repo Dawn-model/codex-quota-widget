@@ -41,6 +41,26 @@
 
 额度约每 5 秒通过本机 Codex CLI 的 `account/rateLimits/read` 读取，重置时间使用中国标准时间。每隔约 5 分钟，程序使用当前用户本机的 Codex 登录凭据，向 ChatGPT 查询[重置卡](https://chatgpt.com/backend-api/wham/rate-limit-reset-credits)和[订阅权益](https://chatgpt.com/backend-api/accounts/check/v4-2023-04-27)。订阅到期时间按系统时区显示，实际续费以账号页面为准。程序不兑换重置卡，也不创建定时唤醒任务。接口可能因账户类型或客户端更新而不可用。请勿分享凭据、运行缓存或个人配置。
 
+## 文件说明
+
+完整解压后，双击 **[install.cmd](install.cmd)** 即可安装。安装器会自动调用配套脚本。
+
+| 文件或目录 | 用途 |
+| --- | --- |
+| [install.cmd](install.cmd) | 双击安装或升级悬浮窗。 |
+| [install.ps1](install.ps1) | 备份旧程序、复制文件并创建桌面和启动快捷方式。 |
+| [open-widget.ps1](open-widget.ps1) | 启动程序，或让已隐藏的悬浮窗重新显示。 |
+| [status.ps1](status.ps1) | 查看安装路径、进程和上次成功刷新时间。 |
+| [uninstall.cmd](uninstall.cmd) | 双击直接卸载，不再弹出确认框。 |
+| [uninstall.ps1](uninstall.ps1) | 清理程序、缓存和对应的快捷方式，保留独立查询工具和备份。 |
+| [quota-widget/](quota-widget/) | 包含悬浮窗主程序 `QuotaWidget.exe` 和查询重置卡、订阅到期时间的 `credit-details.ps1`。 |
+| [quota-timer/](quota-timer/) | `quota-timer.ps1` 通过 Codex CLI 读取额度，`config.json` 可指定 CLI 路径。 |
+| [source/](source/) | C# 源码、应用清单、编译脚本和自测方法。 |
+| [preview/](preview/) | 对比横版和竖版，查看浅色与深色主题。 |
+| [安装指南.md](安装指南.md) | 安装、排查显示和刷新问题、回退旧版。 |
+| [VERSION.txt](VERSION.txt) | 当前版本号和主要改动。 |
+| [checksums.sha256.txt](checksums.sha256.txt) | 校验同一份源码包中的文件。核对时请使用随包附带的清单。 |
+
 ## 编译与检查
 
 在 Windows PowerShell 中运行 `./source/build.ps1`，需要 .NET Framework 4.x 的 C# 编译器和 UI Automation 程序集。运行 `./status.ps1` 可查看安装路径与刷新状态。详细排查步骤见[安装指南](安装指南.md)。
