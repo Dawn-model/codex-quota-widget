@@ -1,4 +1,14 @@
-﻿param(
+﻿<#
+.SYNOPSIS
+    核对快捷方式目标并清理悬浮窗文件。
+.DESCRIPTION
+    只移除指向当前安装程序的快捷方式，保留独立查询工具、备份和其他文件。
+.PARAMETER KeepFiles
+    仅停止悬浮窗并移除它的快捷方式，保留已安装的程序文件。
+.PARAMETER WaitForPid
+    供悬浮窗内部卸载流程使用，等待指定进程退出后再清理文件。
+#>
+param(
     [int]$WaitForPid = 0,
     [switch]$KeepFiles,
     [string]$InstallRoot = (Join-Path $env:LOCALAPPDATA 'CodexQuotaTools'),
