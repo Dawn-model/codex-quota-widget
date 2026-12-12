@@ -1,4 +1,15 @@
-﻿param(
+﻿<#
+.SYNOPSIS
+    备份旧版程序并配置开机启动。
+.DESCRIPTION
+    将悬浮窗安装到当前用户的本地应用目录，创建启动和桌面快捷方式。
+    升级时保留已有的额度查询脚本与配置。
+.PARAMETER NoStart
+    仅安装文件和快捷方式，稍后手动启动悬浮窗。
+.EXAMPLE
+    .\install.ps1 -NoStart
+#>
+param(
     [switch]$NoStart,
     [string]$InstallRoot = (Join-Path $env:LOCALAPPDATA 'CodexQuotaTools'),
     [string]$StartupDirectory = [Environment]::GetFolderPath('Startup'),
