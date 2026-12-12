@@ -1,3 +1,10 @@
+﻿<#
+.SYNOPSIS
+    显示额度悬浮窗，读取重置卡和订阅到期时间。
+.DESCRIPTION
+    QuotaWidget.exe 负责显示横条和详情面板。本脚本为面板提供重置卡数量、
+    到期时间和订阅权益信息。它使用本机登录凭据查询，不兑换重置卡。
+#>
 $ErrorActionPreference='Stop'
 $dir=$env:CODEX_HOME
 if ([string]::IsNullOrWhiteSpace($dir)) { $dir=Join-Path $env:USERPROFILE '.codex' }
