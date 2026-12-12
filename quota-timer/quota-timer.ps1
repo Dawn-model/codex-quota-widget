@@ -1,4 +1,15 @@
-﻿param([switch]$ProbeOnly, [switch]$LoadOnly)
+﻿<#
+.SYNOPSIS
+    通过 Codex CLI 只读查询剩余额度和重置时间。
+.DESCRIPTION
+    从同目录的 config.json 读取 codexPath。留空时自动查找 codex.exe。
+    使用当前登录账号查询，不创建定时任务。
+.PARAMETER ProbeOnly
+    查询一次并以 JSON 返回套餐和额度窗口。
+.PARAMETER LoadOnly
+    仅加载配置和函数，不启动查询。
+#>
+param([switch]$ProbeOnly, [switch]$LoadOnly)
 $ErrorActionPreference = 'Stop'
 
 $timerRoot = $PSScriptRoot
